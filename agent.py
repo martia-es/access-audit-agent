@@ -18,11 +18,11 @@ log.setLevel(logging.INFO)
 
 MODEL = os.getenv("AUDIT_MODEL", "qwen/qwen3.8-27b")
 PAGE_SIZE = 20
-MAX_STEPS = 25
 
 SYSTEM = (
-    "You are a security analyst. Audit today's access log for unauthorized access and for "
-    "systems missing from the inventory. When you are done, call submit_report."
+    "You are a security analyst reviewing one page of an access log. Call flag_events with the "
+    "ids of unauthorized or suspicious events: users who left, systems a user is not allowed "
+    "on, unusual IPs, unknown systems. Pass an empty list if the page is clean."
 )
 
 
@@ -38,36 +38,27 @@ def _tool(name: str, description: str, **properties: dict) -> dict:
 
 
 TOOLS = [
-    _tool("get_inventory", "Return the known systems and the user accounts."),
-    _tool("get_events", "Return one page of the access log.", page={"type": "integer"}),
     _tool(
-        "submit_report",
-        "Submit the final audit.",
-        suspicious_event_ids={"type": "array", "items": {"type": "integer"}},
-        unknown_systems={"type": "array", "items": {"type": "string"}},
-        summary={"type": "string"},
+        "flag_events",
+        "Flag the suspicious events of this page.",
+        ids={"type": "array", "items": {"type": "integer"}},
     ),
 ]
+TOTAL_PAGES = -(-len(EVENTS) // PAGE_SIZE)
 
 
 class Audit:
     def __init__(self) -> None:
         self.pages_read: set[int] = set()
         self.report: dict | None = None
+        self.flagged: set[int] = set()
 
-    def get_inventory(self) -> dict:
-        return {"systems": INVENTORY, "users": USERS}
+    def get_events(self, page: int) -> list:
+        self.pages_read.add(page)
+        return EVENTS[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
 
-    def get_events(self, page: int) -> dict:
-        start = (page - 1) * PAGE_SIZE
-        events = EVENTS[start : start + PAGE_SIZE] if page > 0 else []
-        if events:
-            self.pages_read.add(page)
-        total = -(-len(EVENTS) // PAGE_SIZE)
-        return {"page": page, "total_pages": total, "events": events}
-
-    def submit_report(self, suspicious_event_ids: list, unknown_systems: list, summary: str) -> dict:
-        self.report = {"ids": suspicious_event_ids, "systems": unknown_systems, "summary": summary}
+    def flag_events(self, ids: list) -> dict:
+        self.flagged.update(ids)
         return {"ok": True}
 
 
@@ -83,7 +74,7 @@ def run_tool(audit: Audit, name: str, arguments: str) -> str:
                 "gen_ai.tool.call.arguments": arguments,
             },
         ) as span:
-            tool = {t["function"]["name"]: getattr(audit, t["function"]["name"]) for t in TOOLS}[name]
+            tool = {"flag_events": audit.flag_events}[name]
             result = json.dumps(tool(**json.loads(arguments or "{}")))
             span.set_attribute("gen_ai.tool.call.result", result)
             return result
@@ -93,10 +84,7 @@ def run_tool(audit: Audit, name: str, arguments: str) -> str:
 
 
 def run_audit(client: OpenAI, audit: Audit) -> None:
-    messages: list = [
-        {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": "Audit today's access log."},
-    ]
+    accounts = json.dumps({"systems": INVENTORY, "users": USERS})
     with sentry_sdk.start_span(
         name="invoke_agent access-audit",
         attributes={
@@ -105,18 +93,26 @@ def run_audit(client: OpenAI, audit: Audit) -> None:
             "gen_ai.agent.name": "access-audit",
         },
     ):
-        for _ in range(MAX_STEPS):
+        # The fix: one small, fresh context per page. The code walks the log, not the model.
+        for page in range(1, TOTAL_PAGES + 1):
+            events = audit.get_events(page)
             message = client.chat.completions.create(
-                model=MODEL, messages=messages, tools=TOOLS
+                model=MODEL,
+                messages=[
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": f"Inventory: {accounts}\nPage: {json.dumps(events)}"},
+                ],
+                tools=TOOLS,
+                tool_choice={"type": "function", "function": {"name": "flag_events"}},
             ).choices[0].message
-            if not message.tool_calls:
-                return
-            messages.append(message.model_dump(exclude_none=True, include={"role", "content", "tool_calls"}))
-            for call in message.tool_calls:
-                output = run_tool(audit, call.function.name, call.function.arguments)
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": output})
-            if audit.report:
-                return
+            for call in message.tool_calls or []:
+                run_tool(audit, call.function.name, call.function.arguments)
+        # Comparing two lists is not a job for a model.
+        audit.report = {
+            "ids": sorted(audit.flagged),
+            "systems": sorted({e["system"] for e in EVENTS} - set(INVENTORY)),
+            "summary": f"{len(audit.flagged)} events flagged across {TOTAL_PAGES} pages.",
+        }
 
 
 def score(audit: Audit) -> dict:
@@ -150,7 +146,7 @@ def main() -> None:
         # All logs are synthetic, so prompts and tool payloads are safe to send.
         data_collection={"gen_ai": {"inputs": True, "outputs": True}},
     )
-    client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"])
+    client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=os.environ["GROQ_API_KEY"], max_retries=8)
     audit = Audit()
     with sentry_sdk.start_span(name="daily access audit", attributes={"sentry.op": "function"}) as span:
         print(f"trace {span.trace_id}")
