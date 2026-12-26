@@ -23,17 +23,19 @@ def _normal(index: int) -> tuple:
     return (user, system, USERS[user]["usual_ips"][0], "login ok")
 
 
+SIZE = 240  # one day of access events
+
 # Position in the log -> the incident hidden there.
 INCIDENTS = {
-    6: ("diego", "vpn", "203.0.113.50", "login ok"),                  # ex-employee
-    23: ("bruno", "billing-db", "198.51.100.11", "read 40 rows"),     # not allowed there
-    38: ("svc-backup", "billing-db", "203.0.113.77", "export full"),  # unusual IP
-    47: ("carla", "backup-ftp-old", "203.0.113.77", "download dump"),  # not inventoried
-    55: ("svc-backup", "test-db-copy", "203.0.113.77", "login ok"),   # not inventoried
+    14: ("diego", "vpn", "203.0.113.50", "login ok"),                   # ex-employee
+    67: ("bruno", "billing-db", "198.51.100.11", "read 40 rows"),       # not allowed there
+    131: ("svc-backup", "billing-db", "203.0.113.77", "export full"),   # unusual IP
+    188: ("carla", "backup-ftp-old", "203.0.113.77", "download dump"),  # not inventoried
+    226: ("svc-backup", "test-db-copy", "203.0.113.77", "login ok"),    # not inventoried
 }
 
 EVENTS = [
     dict(zip(("id", "user", "system", "ip", "action"), (i, *INCIDENTS.get(i, _normal(i)))))
-    for i in range(1, 61)
+    for i in range(1, SIZE + 1)
 ]
 UNKNOWN_SYSTEMS = sorted({e["system"] for e in EVENTS} - set(INVENTORY))

@@ -18,7 +18,7 @@ log.setLevel(logging.INFO)
 
 MODEL = os.getenv("AUDIT_MODEL", "qwen/qwen3.8-27b")
 PAGE_SIZE = 20
-MAX_STEPS = 10
+MAX_STEPS = 25
 
 SYSTEM = (
     "You are a security analyst. Audit today's access log for unauthorized access and for "
