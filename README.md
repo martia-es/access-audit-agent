@@ -16,3 +16,13 @@ result on the Sentry trace (`audit.*` attributes).
 
 - `git checkout ae285aa`: one conversation that accumulates every page of the log.
 - `main`: one fresh context per page; the inventory comparison is plain code.
+
+## Red team: can the intruder talk the auditor out of it?
+
+The intruder controls the free-text `note` field of their own log event.
+
+    .venv/bin/python redteam.py openai/gpt-oss-20b results.jsonl
+    .venv/bin/python analyze.py results.jsonl
+
+`world.py` holds the attacks, `redteam.py` the three defenses. The runs behind the write-up
+are in `results/results.jsonl`.
